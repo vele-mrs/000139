@@ -20,10 +20,10 @@ FOR /F "tokens=1-4 delims=:," %%a IN ("%time%") DO (
     SET "SS=%%c"
 )
 
-REM [Open] (内部管理用) yyyymmdd 形式
+REM [Open] (内部管理・ショートカット用) yyyymmdd 形式
 SET "Open=%YY%%MM%%DD%"
 
-REM [yyyy/mm/dd hh:mm:ss] 形式
+REM [OpenDateTime] (Readme/Log用) yyyymmdd hh:mm:ss 形式
 SET "OpenDateTime=%YY%/%MM%/%DD% %HH%:%MI%:%SS%"
 
 ECHO.
@@ -31,41 +31,33 @@ ECHO.
 REM ==================================
 REM 2. Get User Inputs
 REM ==================================
+
+REM ----------------------------------
+REM 2-1. Input Ticket No
+REM ----------------------------------
 :INPUT_TICKET_NO
 SET "TicketNo_Input="
-SET /P "TicketNo_Input=Enter Ticket No.: "
+SET /P "TicketNo_Input=Enter Ticket No. (Leave empty for auto-generation): "
 
-REM 入力が空の場合は自動生成処理へ
 IF "%TicketNo_Input%"=="" (
     GOTO :AUTO_GENERATE_TICKET
 ) ELSE (
     GOTO :MANUAL_INPUT_TICKET
 )
 
-REM **********************************
-REM * A. 自動採番処理
-REM **********************************
+REM 自動採番処理
 :AUTO_GENERATE_TICKET
 ECHO Generating next available Ticket No...
 
-REM 最大チケット番号の数値を保持する変数。初期値は0。
 SET MaxNumValue=0
 SET "MaxNumString="
 
-REM **ロジック再修正**: dir /b /ad /o-n で全てのディレクトリを数値降順にソート 
-REM 実行ディレクトリ内のディレクトリをすべて取得し、正規のチケット番号形式に一致するものだけを抽出
+REM 既存ディレクトリから最大番号を検索
 FOR /F "tokens=*" %%D IN ('dir /b /ad /o-n "%SCRIPT_DIR%\#*" 2^>nul') DO (
     SET "DIR_NAME=%%D"
-    
-    REM ディレクトリ名が # + 6桁の数字 + 終了 (例: #000123) の形式か正規表現風にチェック
-    REM CMDには正規表現がないため、文字列長とワイルドカードでチェック
     IF "!DIR_NAME:~0,1!"=="#" (
         IF "!DIR_NAME:~7!"=="" (
-            REM #を除いた数字部分 (例: 000123) を取得
             SET "NUM_STR=!DIR_NAME:~1!"
-            
-            REM 念のため、それが純粋な数字であるかチェック（CMDでは完全な数字チェックは困難なため、ここでは省略）
-            
             SET "MaxNumString=!NUM_STR!"
             GOTO :MaxNumFound_Auto
         )
@@ -73,147 +65,162 @@ FOR /F "tokens=*" %%D IN ('dir /b /ad /o-n "%SCRIPT_DIR%\#*" 2^>nul') DO (
 )
 
 :MaxNumFound_Auto
-REM MaxNumStringが空でない場合（チケットフォルダが見つかった場合）のみ処理
 IF DEFINED MaxNumString (
-    REM 先頭に1をつけてから1000000を引くことで、強制的に10進数計算を行い0埋めを除去する
+    REM 10進数として計算するためにプレフィックスを付与して計算
     SET /A MaxNumValue = 1!MaxNumString! - 1000000
 )
 
-REM 次のチケットNoを計算
 SET /A NEXT_NUM = MaxNumValue + 1
-
-REM 6桁ゼロ埋め処理 (例: 124 -> 000124)
 SET "PADDED_NUM=000000!NEXT_NUM!"
 SET "NextTicketNum=!PADDED_NUM:~-6!"
-
-REM 最終的な[TicketNo]に#を付与
 SET "TicketNo=#!!NextTicketNum!"
+GOTO :INPUT_TRACKER
 
-GOTO :INPUT_CONTINUE
-
-REM **********************************
-REM * B. 手動入力処理
-REM **********************************
+REM 手動入力処理
 :MANUAL_INPUT_TICKET
-REM チケットNoを6桁ゼロ埋めし、#を付与する
 SET "PADDED_NUM=000000!TicketNo_Input!"
-REM 右端から6文字を抽出
 SET "TicketNo_Padded=!PADDED_NUM:~-6!"
-REM [TicketNo]に#を付与
 SET "TicketNo=#!!TicketNo_Padded!"
+GOTO :INPUT_TRACKER
 
-GOTO :INPUT_CONTINUE
-
-REM **********************************
-REM * C. 共通処理
-REM **********************************
-:INPUT_CONTINUE
+REM ----------------------------------
+REM 2-2. Input Tracker
+REM ----------------------------------
+:INPUT_TRACKER
 ECHO Ticket No. set to: %TicketNo%
+SET /P "Tracker=Enter Tracker (Tags, comma separated): "
 
-SET /P "Tracker=Enter Tracker: "
+REM ----------------------------------
+REM 2-3. Select Type
+REM ----------------------------------
+:INPUT_TYPE
+ECHO.
+ECHO Available Types:
+SET "TYPE_ROOT=%SCRIPT_DIR%#000000\type"
+
+REM テンプレートディレクトリの存在確認
+IF NOT EXIST "%TYPE_ROOT%" (
+    ECHO Warning: Template directory #000000/type not found. Skipping type selection.
+    SET "Type="
+    GOTO :INPUT_OVERVIEW
+)
+
+REM タイプ一覧を表示
+DIR /B /AD "%TYPE_ROOT%"
+ECHO.
+
+:RETRY_TYPE
+SET "Type="
+SET /P "Type=Enter Type: "
+
+REM 入力が空でないか、かつ存在するディレクトリか確認
+IF "%Type%"=="" GOTO :RETRY_TYPE
+IF NOT EXIST "%TYPE_ROOT%\%Type%" (
+    ECHO Invalid Type. Please select from the list above.
+    GOTO :RETRY_TYPE
+)
+
+REM ----------------------------------
+REM 2-4. Other Inputs
+REM ----------------------------------
+:INPUT_OVERVIEW
+ECHO.
 SET /P "Overview=Enter Overview: "
 SET /P "ActionItem=Enter First Action Item: "
 
 ECHO.
 
 REM ==================================
-REM 3. Create Directories
+REM 3. Create Directories & Copy Files
 REM ==================================
-ECHO Creating directories...
+ECHO Creating directories and copying templates...
 
-REM [TicketNo]（例: #000123）をディレクトリ名として使用
 SET "TARGET_DIR=%SCRIPT_DIR%%TicketNo%"
+
+REM チケットディレクトリ作成
 IF NOT EXIST "%TARGET_DIR%" (
-    REM チケットNoのディレクトリを作成
     MD "%TARGET_DIR%"
 )
 
-REM サブディレクトリを順に作成（存在する場合は何もしない）
+REM タイプのテンプレートをコピー (存在する場合)
+IF DEFINED Type (
+    IF EXIST "%TYPE_ROOT%\%Type%" (
+        ECHO Copying template from %Type%...
+        XCOPY "%TYPE_ROOT%\%Type%\*" "%TARGET_DIR%\" /E /I /Y /Q
+    )
+)
+
+REM 基本サブディレクトリの作成 (テンプレートに含まれていない場合用)
 IF NOT EXIST "%TARGET_DIR%\01_Input" MD "%TARGET_DIR%\01_Input"
 IF NOT EXIST "%TARGET_DIR%\02_Works" MD "%TARGET_DIR%\02_Works"
 IF NOT EXIST "%TARGET_DIR%\03_Output" MD "%TARGET_DIR%\03_Output"
 
 REM ==================================
-REM 4. Create Files
+REM 4. Create/Update readme.md
 REM ==================================
-ECHO Creating core files...
+ECHO Checking readme.md...
 
 SET "README_MD=%TARGET_DIR%\readme.md"
 SET "SYSTEM_LOG=%TARGET_DIR%\system.log"
 
-REM readme.mdの生成 (ファイルサイズ0として初期生成)
-IF NOT EXIST "%README_MD%" (
-    TYPE NUL > "%README_MD%"
-)
-
-REM system.logの生成 (ファイルサイズ0として初期生成)
+REM system.log 初期生成
 IF NOT EXIST "%SYSTEM_LOG%" (
     TYPE NUL > "%SYSTEM_LOG%"
 )
 
-REM ==================================
-REM 5. Update readme.md
-REM ==================================
-ECHO Checking readme.md status...
-
-REM ファイルサイズをチェック
-FOR %%I IN ("%README_MD%") DO SET "FileSize=%%~zI"
-
+REM readme.md 存在確認と更新判定
 SET "UpdateFlag=Y"
-IF NOT "%FileSize%"=="0" (
-    ECHO.
-    ECHO Current readme.md content:
-    ECHO ----------------------------------------------------
-    TYPE "%README_MD%"
-    ECHO ----------------------------------------------------
-    
-    REM ユーザーに更新可否を確認
-    SET /P "UpdateFlag=Overwrite content? (y/n) [n]: "
-    IF /I "%UpdateFlag%"=="y" (
-        SET "UpdateFlag=Y"
-    ) ELSE (
-        SET "UpdateFlag=N"
-        ECHO Update skipped.
+IF EXIST "%README_MD%" (
+    FOR %%I IN ("%README_MD%") DO SET "FileSize=%%~zI"
+    IF NOT "!FileSize!"=="0" (
+        ECHO.
+        ECHO Current readme.md content:
+        ECHO ----------------------------------------------------
+        TYPE "%README_MD%"
+        ECHO ----------------------------------------------------
+        
+        SET "UserChoice=n"
+        SET /P "UserChoice=Overwrite content? (y/n) [n]: "
+        IF /I "!UserChoice!"=="y" (
+            SET "UpdateFlag=Y"
+        ) ELSE (
+            SET "UpdateFlag=N"
+            ECHO Update skipped.
+        )
     )
 )
 
-IF /I "%UpdateFlag%"=="Y" (
+IF "%UpdateFlag%"=="Y" (
     ECHO Updating readme.md...
-    
-    REM readme.mdの内容を上書き生成
     (
-    ECHO ^| ^| ^|
-    ECHO ^| :--- ^| :--- ^|
-    ECHO ^| Ticket ^| %TicketNo% ^|
-    ECHO ^| Tags ^| %Tracker% ^|
-    ECHO ^| PIC ^| S.Aoki ^|
-    ECHO ^| Open ^| %OpenDateTime% ^|
-    ECHO ^| Close ^|  ^|
-    ECHO ^| Overview ^| %Overview% ^|
-    ECHO ^| Description ^|  ^|
-    ECHO.
-    ECHO ^* [ ] %ActionItem%
+        ECHO ^| ^| ^|
+        ECHO ^| :--- ^| :--- ^|
+        ECHO ^| Ticket ^| %TicketNo% ^|
+        ECHO ^| Tags ^| %Tracker% ^|
+        ECHO ^| PIC ^| S.Aoki ^|
+        ECHO ^| Open ^| %OpenDateTime% ^|
+        ECHO ^| Close ^|  ^|
+        ECHO ^| Overview ^| %Overview% ^|
+        ECHO ^| Description ^|  ^|
+        ECHO.
+        ECHO ^* [ ] %ActionItem%
     ) > "%README_MD%"
-    
-    ECHO readme.md updated.
 )
 
 REM ==================================
-REM 6. Append to system.log
+REM 5. Append to system.log
 REM ==================================
 ECHO Appending to system.log...
 
-REM system.logの最後尾に日時と「Open」を追記
-ECHO %YY%/%MM%/%DD% %HH%:%MI%:%SS% Open >> "%SYSTEM_LOG%"
-
-ECHO system.log updated.
+REM 指定フォーマットで追記
+ECHO %OpenDateTime% Open >> "%SYSTEM_LOG%"
 
 REM ==================================
-REM 7. Create Shortcut (.lnk)
+REM 6. Create Shortcut (.lnk)
 REM ==================================
 ECHO Creating shortcut file...
 
-REM Overviewに含まれるファイル名に使用できない文字を置換/除去を強化
+REM Overviewのファイル名使用不可文字を置換・削除
 SET "Overview_Safe=!Overview: =_!"
 SET "Overview_Safe=!Overview_Safe:,=_!"
 SET "Overview_Safe=!Overview_Safe:\=!"
@@ -226,17 +233,11 @@ SET "Overview_Safe=!Overview_Safe:>=!"
 SET "Overview_Safe=!Overview_Safe:^=!"
 SET "Overview_Safe=!Overview_Safe:|=!"
 SET "Overview_Safe=!Overview_Safe:""=!"
-SET "Overview_Safe=!Overview_Safe:&=!"
-SET "Overview_Safe=!Overview_Safe:(=!"
-SET "Overview_Safe=!Overview_Safe:)=!"
-SET "Overview_Safe=!Overview_Safe:;=!"
-SET "Overview_Safe=!Overview_Safe:'=!"
 
-REM LNKファイル名とターゲットディレクトリを変数として定義
 SET "LNK_FILENAME=lnk_!TicketNo!_!Open!_!Overview_Safe!.lnk"
 SET "TARGET_PATH=%SCRIPT_DIR%"
 
-REM PowerShellにコマンドをパイプ（標準入力）で渡すことで引用符問題を回避
+REM PowerShellでショートカット作成
 (
     ECHO $s = New-Object -COM WScript.Shell
     ECHO $lnkPath = "%TARGET_PATH%%LNK_FILENAME%"
@@ -246,16 +247,9 @@ REM PowerShellにコマンドをパイプ（標準入力）で渡すことで引
     ECHO $sL.Save()
 ) | PowerShell -ExecutionPolicy Bypass -NoProfile -Command "-"
 
-ECHO Shortcut created.
-
 ECHO.
 ECHO Process completed successfully!
-
-REM ==================================
-REM 8. Pause for User Input
-REM ==================================
-ECHO Press any key to close this window...
+ECHO.
+ECHO Press any key to close...
 PAUSE > NUL
-
 ENDLOCAL
-GOTO :EOF
